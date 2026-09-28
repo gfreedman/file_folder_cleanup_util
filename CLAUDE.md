@@ -70,7 +70,7 @@ Present the summary to the user:
 
 Either:
 - Use a template: `--template personal` or `--template business` or `--template minimal`
-- Auto-suggest based on file types: `--auto` (generate_plan.sh auto-detects the analysis from the scratch dir — no `--analysis` flag needed)
+- Auto-suggest based on file types: `--auto` (generate_plan.sh reads the source folders directly; no `--analysis` flag needed)
 - Let the user define custom structure
 
 ```bash
@@ -91,6 +91,8 @@ bash /path/to/file_folder_cleanup_util/src/generate_plan.sh \
     --target ~/Documents \
     --output ~/tmp-cleanup
 ```
+
+Subfolders in a source move whole by default (use `--flatten` to place every file individually). For reorganizing inside an existing structure, pass `--moves FILE` (explicit `source|destination` pairs) and `--trash FILE` (paths to send to the Trash). Never permanently delete files and never empty the Trash.
 
 This creates:
 - `manifest_<timestamp>.txt` - Audit trail

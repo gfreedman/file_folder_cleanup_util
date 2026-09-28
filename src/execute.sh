@@ -61,11 +61,16 @@ verify_manifest_exists()
     fi
 
     local planned_count
-    planned_count=$(grep -c '^PLANNED|' "$manifest_file" 2>/dev/null || echo "0")
-    log_info "Manifest contains $planned_count planned moves"
+    planned_count=$(grep -cE '^(PLANNED|PLANNED_DIR|TRASH)\|' "$manifest_file" 2>/dev/null || true)
+    log_info "Manifest contains $planned_count planned moves and trash items"
     return 0
 }
 
+# Check every planned item against the file system.
+#   PLANNED / PLANNED_DIR: done when the item is at its destination AND gone
+#     from its source. Checking the destination alone would wrongly count a
+#     move that was skipped because something already sat at the destination.
+#   TRASH: done when the item is gone from its original location.
 verify_execution()
 {
     local manifest_file="$1"
@@ -75,28 +80,42 @@ verify_execution()
     local expected=0
     local found=0
     local missing=0
+    local trash_expected=0
+    local trash_done=0
 
     while IFS='|' read -r status source dest notes
     do
-        [[ "$status" != "PLANNED" ]] && continue
-        [[ -z "$dest" ]] && continue
+        case "$status" in
+            PLANNED|PLANNED_DIR)
+                [[ -z "$dest" ]] && continue
+                expected=$((expected + 1))
 
-        expected=$((expected + 1))
-
-        if [[ -f "$dest" ]]
-        then
-            found=$((found + 1))
-        else
-            missing=$((missing + 1))
-            log_warn "Missing at destination: $dest"
-        fi
+                if [[ -e "$dest" && ! -e "$source" && ! -L "$source" ]]
+                then
+                    found=$((found + 1))
+                else
+                    missing=$((missing + 1))
+                    log_warn "Not moved: $source"
+                fi
+                ;;
+            TRASH)
+                trash_expected=$((trash_expected + 1))
+                if [[ ! -e "$source" && ! -L "$source" ]]
+                then
+                    trash_done=$((trash_done + 1))
+                else
+                    missing=$((missing + 1))
+                    log_warn "Not moved to Trash: $source"
+                fi
+                ;;
+        esac
     done < "$manifest_file"
 
     echo ""
     echo "Verification Results:"
-    echo "  Expected: $expected files"
-    echo "  Found:    $found files"
-    echo "  Missing:  $missing files"
+    echo "  Expected: $expected moves, $trash_expected to Trash"
+    echo "  Done:     $found moves, $trash_done to Trash"
+    echo "  Missing:  $missing"
 
     if [[ $missing -eq 0 ]]
     then
@@ -108,26 +127,121 @@ verify_execution()
     fi
 }
 
+# True if the folder holds nothing but Finder bookkeeping files:
+# .DS_Store (window layout) and .localized (display-name marker).
+# AppleDouble "._name" files are deliberately NOT treated as disposable:
+# they can hold the only copy of a file's metadata, so a folder containing
+# one is left in place.
+only_finder_metadata()
+{
+    local dir="$1"
+    local entry
+
+    while IFS= read -r -d '' entry
+    do
+        case "${entry##*/}" in
+            .DS_Store|.localized) ;;
+            *) return 1 ;;
+        esac
+    done < <(find "$dir" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
+
+    return 0
+}
+
+# Folders that must never be removed, even when empty: each source folder
+# itself (e.g. ~/Downloads stays, even if the migration emptied it), the
+# target folder, your home folder, anything directly inside it (Desktop,
+# Documents, Music, ...), and the root of the disk. Extra arguments are the
+# source and target folders read from the manifest.
+is_protected_dir()
+{
+    local dir="$1"
+    shift
+    local source_dir
+
+    [[ "$dir" == "/" || "$dir" == "$HOME" || "$(dirname "$dir")" == "$HOME" ]] && return 0
+
+    for source_dir in "$@"
+    do
+        [[ "$dir" == "$source_dir" ]] && return 0
+    done
+
+    return 1
+}
+
+# Remove the folders this migration emptied, and only those.
+#
+# Start from the original parent folder of every item that was moved or
+# trashed, and walk upward, removing each folder that is now empty and
+# stopping at the first one that still has something in it (or is
+# protected, see is_protected_dir).
+#
+# Why not simply "find ... -empty -delete" over each source folder: that also
+# removes the source folder itself once empty (deleting ~/Downloads!), and it
+# removes empty folders that have nothing to do with this migration, such as
+# the empty folders inside a git repository that git expects to find.
+#
+# Finder bookkeeping files are removed first so they don't keep a folder
+# alive; the folder itself is then removed with rmdir, which refuses to
+# remove a folder that has anything else in it. So no user file can be lost.
 cleanup_empty_directories()
 {
     local manifest_file="$1"
 
-    log_info "Cleaning up empty directories..."
+    log_info "Removing folders emptied by this migration..."
 
-    local source_dirs_raw
-    source_dirs_raw=$(grep '^SOURCE_DIRS|' "$manifest_file" | cut -d'|' -f2- || true)
+    local -a protected_dirs=()
+    local -A start_dirs=()
+    local legacy_manifest=0
+    local status source dest notes
 
-    while IFS= read -r dir
+    while IFS='|' read -r status source dest notes
     do
-        [[ -z "$dir" ]] && continue
-        if [[ -d "$dir" ]]
-        then
-            find "$dir" -type d -empty -delete 2>/dev/null
-            log_info "Cleaned up: $dir"
-        fi
-    done < <(echo "$source_dirs_raw" | tr ' ' '\n')
+        case "$status" in
+            SOURCE_DIR|TARGET_DIR)
+                protected_dirs+=("${source%/}")
+                ;;
+            SOURCE_DIRS)
+                # Older manifests put every source on one space-separated
+                # line, which can't be split reliably when a folder name
+                # contains a space.
+                legacy_manifest=1
+                ;;
+            PLANNED|PLANNED_DIR|TRASH)
+                [[ -n "$source" ]] && start_dirs["$(dirname "$source")"]=1
+                ;;
+        esac
+    done < "$manifest_file"
 
-    log_success "Cleanup complete"
+    # Without a reliable list of source folders we can't be sure which folders
+    # must be kept, so leave everything in place rather than guess.
+    if [[ "$legacy_manifest" -eq 1 && ${#protected_dirs[@]} -le 1 ]]
+    then
+        log_warn "This manifest was made by an older version; skipping folder cleanup to be safe."
+        return 0
+    fi
+
+    local removed=0
+    local dir
+    for dir in "${!start_dirs[@]}"
+    do
+        while [[ -d "$dir" && ! -L "$dir" ]] \
+            && ! is_protected_dir "$dir" "${protected_dirs[@]}" \
+            && only_finder_metadata "$dir"
+        do
+            find "$dir" -mindepth 1 -maxdepth 1 \
+                \( -name '.DS_Store' -o -name '.localized' \) \
+                -type f -delete 2>/dev/null || true
+
+            rmdir "$dir" 2>/dev/null || break
+            log_info "Removed empty folder: $dir"
+            removed=$((removed + 1))
+
+            dir=$(dirname "$dir")
+        done
+    done
+
+    log_success "Cleanup complete: $removed empty folder(s) removed"
 }
 
 main()
@@ -253,7 +367,7 @@ main()
         if [[ -n "$manifest_file" ]]
         then
             echo ""
-            read -p "Clean up empty source directories? [y/N]: " cleanup
+            read -p "Remove folders emptied by this migration? [y/N]: " cleanup
             if [[ "$cleanup" == "y" || "$cleanup" == "Y" ]]
             then
                 cleanup_empty_directories "$manifest_file"

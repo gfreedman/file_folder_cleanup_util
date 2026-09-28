@@ -261,3 +261,285 @@ EOF
     run bash -c "cd '$BATS_TEST_TMPDIR' && '$BASH4' '$execute'"
     [ "$status" -ne 0 ]
 }
+
+# ── Real-run fixes (Sept 2026) ───────────────────────────────────────────────
+# Each test below covers a gap found when the tool was used on a real Mac.
+# Generated scripts are run with /bin/bash on purpose: that is macOS's stock
+# Bash 3.2, which is what a user gets when they run them directly.
+
+# Run generate_plan.sh with no backup, writing to $BATS_TEST_TMPDIR/out.
+# Extra arguments are passed through.
+gen() {
+    mkdir -p "$BATS_TEST_TMPDIR/out"
+    env CLEANUP_CREATE_BACKUP="${CLEANUP_CREATE_BACKUP:-0}" "$BASH4" "${PROJECT_DIR}/src/generate_plan.sh" \
+        --target "$BATS_TEST_TMPDIR/target" --output "$BATS_TEST_TMPDIR/out" "$@"
+}
+manifest() { ls "$BATS_TEST_TMPDIR"/out/manifest_*.txt | head -1; }
+run_execute() {
+    local s; s=$(ls "$BATS_TEST_TMPDIR"/out/execute_*.sh | head -1)
+    (cd "$BATS_TEST_TMPDIR/out" && echo yes | CLEANUP_TRASH_DIR="$BATS_TEST_TMPDIR/trash" /bin/bash "$s" --execute)
+}
+run_reversal() {
+    local s; s=$(ls "$BATS_TEST_TMPDIR"/out/reversal_*.sh | head -1)
+    (cd "$BATS_TEST_TMPDIR/out" && echo yes | /bin/bash "$s")
+}
+
+@test "fix: subfolders move whole by default, hidden files inside kept" {
+    echo "secret" > "$BATS_TEST_TMPDIR/source/subdir/.hidden"
+    gen --sources "$BATS_TEST_TMPDIR/source" >/dev/null 2>&1
+    grep -q "^PLANNED_DIR|$BATS_TEST_TMPDIR/source/subdir|$BATS_TEST_TMPDIR/target/subdir|" "$(manifest)"
+    run_execute >/dev/null 2>&1
+    [ -f "$BATS_TEST_TMPDIR/target/subdir/data.csv" ]
+    [ -f "$BATS_TEST_TMPDIR/target/subdir/readme_copy.txt" ]
+    [ -f "$BATS_TEST_TMPDIR/target/subdir/.hidden" ]
+    [ ! -e "$BATS_TEST_TMPDIR/source/subdir" ]
+}
+
+@test "fix: --flatten keeps the old place-every-file behavior" {
+    gen --sources "$BATS_TEST_TMPDIR/source" --flatten >/dev/null 2>&1
+    grep -q "^PLANNED|$BATS_TEST_TMPDIR/source/subdir/data.csv|$BATS_TEST_TMPDIR/target/Archives/Data/data.csv|" "$(manifest)"
+    ! grep -q '^PLANNED_DIR|' "$(manifest)"
+}
+
+@test "fix: folder rule (trailing slash) places a whole folder" {
+    printf 'subdir/|Kept/Folders/\n' > "$BATS_TEST_TMPDIR/rules.txt"
+    gen --sources "$BATS_TEST_TMPDIR/source" --mapping "$BATS_TEST_TMPDIR/rules.txt" >/dev/null 2>&1
+    grep -q "^PLANNED_DIR|$BATS_TEST_TMPDIR/source/subdir|$BATS_TEST_TMPDIR/target/Kept/Folders/subdir|" "$(manifest)"
+}
+
+@test "fix: glob rules match case-insensitively" {
+    echo "x" > "$BATS_TEST_TMPDIR/source/HOLIDAY.JPG"
+    printf '*.jpg|Pics/\n*invoice*|Money/\n' > "$BATS_TEST_TMPDIR/rules.txt"
+    echo "x" > "$BATS_TEST_TMPDIR/source/March Invoice 7.pdf"
+    gen --sources "$BATS_TEST_TMPDIR/source" --mapping "$BATS_TEST_TMPDIR/rules.txt" >/dev/null 2>&1
+    grep -q "|$BATS_TEST_TMPDIR/target/Pics/HOLIDAY.JPG|" "$(manifest)"
+    grep -q "|$BATS_TEST_TMPDIR/target/Money/March Invoice 7.pdf|" "$(manifest)"
+}
+
+@test "fix: rules match macOS screenshot names containing a narrow no-break space" {
+    local shot=$'Screenshot 2026-09-26 at 11.13.30\xe2\x80\xafAM.png'
+    echo "x" > "$BATS_TEST_TMPDIR/source/$shot"
+    # Typed with an ordinary space, as a person would.
+    printf 'Screenshot 2026-09-26 at 11.13.30 AM.png|Shots/\n' > "$BATS_TEST_TMPDIR/rules.txt"
+    gen --sources "$BATS_TEST_TMPDIR/source" --mapping "$BATS_TEST_TMPDIR/rules.txt" >/dev/null 2>&1
+    grep -qF "|$BATS_TEST_TMPDIR/target/Shots/$shot|" "$(manifest)"
+}
+
+@test "fix: absolute and ~/ rule destinations send files outside the target" {
+    echo "x" > "$BATS_TEST_TMPDIR/source/clip.mov"
+    printf '*.mov|%s/Movies/\n' "$BATS_TEST_TMPDIR" > "$BATS_TEST_TMPDIR/rules.txt"
+    gen --sources "$BATS_TEST_TMPDIR/source" --mapping "$BATS_TEST_TMPDIR/rules.txt" >/dev/null 2>&1
+    grep -q "|$BATS_TEST_TMPDIR/Movies/clip.mov|" "$(manifest)"
+}
+
+@test "fix: existing destination is a CONFLICT at plan time and is not touched" {
+    mkdir -p "$BATS_TEST_TMPDIR/target"
+    echo "ORIGINAL" > "$BATS_TEST_TMPDIR/target/readme.txt"
+    printf '*.txt|\n' > "$BATS_TEST_TMPDIR/rules.txt"
+    gen --sources "$BATS_TEST_TMPDIR/source" --mapping "$BATS_TEST_TMPDIR/rules.txt" >/dev/null 2>&1
+    grep -q "^CONFLICT|$BATS_TEST_TMPDIR/source/readme.txt|" "$(manifest)"
+    run_execute >/dev/null 2>&1
+    [ "$(cat "$BATS_TEST_TMPDIR/target/readme.txt")" = "ORIGINAL" ]
+    [ -f "$BATS_TEST_TMPDIR/source/readme.txt" ]
+}
+
+@test "fix: names differing only in letter case collide" {
+    setup_second_source
+    echo "x" > "$BATS_TEST_TMPDIR/source/Notes.TXT"
+    gen --sources "$BATS_TEST_TMPDIR/source,$BATS_TEST_TMPDIR/source2" >/dev/null 2>&1
+    [ "$(grep -ci '^CONFLICT|.*notes\.txt|' "$(manifest)")" -eq 1 ]
+}
+
+@test "fix: names differing only in Unicode normalization collide" {
+    setup_second_source
+    echo "composed"   > "$BATS_TEST_TMPDIR/source/"$'caf\xc3\xa9.txt'      # é as one character
+    echo "decomposed" > "$BATS_TEST_TMPDIR/source2/"$'cafe\xcc\x81.txt'    # e + combining accent
+    gen --sources "$BATS_TEST_TMPDIR/source,$BATS_TEST_TMPDIR/source2" >/dev/null 2>&1
+    [ "$(grep -c '^CONFLICT|' "$(manifest)")" -ge 1 ]
+}
+
+@test "fix: execute never overwrites a file that appeared after planning" {
+    gen --sources "$BATS_TEST_TMPDIR/source" >/dev/null 2>&1
+    local dest
+    dest=$(grep "^PLANNED|$BATS_TEST_TMPDIR/source/readme.txt|" "$(manifest)" | cut -d'|' -f3)
+    mkdir -p "$(dirname "$dest")"
+    echo "NEWER" > "$dest"
+    run run_execute
+    echo "$output" | grep -q "SKIPPED (destination exists"
+    [ "$(cat "$dest")" = "NEWER" ]
+    [ -f "$BATS_TEST_TMPDIR/source/readme.txt" ]
+}
+
+@test "fix: execute.sh verification counts a skipped move as missing" {
+    gen --sources "$BATS_TEST_TMPDIR/source" >/dev/null 2>&1
+    local dest execute
+    dest=$(grep "^PLANNED|$BATS_TEST_TMPDIR/source/readme.txt|" "$(manifest)" | cut -d'|' -f3)
+    mkdir -p "$(dirname "$dest")"; echo "NEWER" > "$dest"
+    execute=$(ls "$BATS_TEST_TMPDIR"/out/execute_*.sh | head -1)
+    run bash -c "cd '$BATS_TEST_TMPDIR/out' && printf 'yes\nN\n' | '$BASH4' '${PROJECT_DIR}/src/execute.sh' '$execute' --execute --skip-backup-check"
+    echo "$output" | grep -q "Missing:  1"
+}
+
+@test "fix: reversal never overwrites something new at the original location" {
+    gen --sources "$BATS_TEST_TMPDIR/source" >/dev/null 2>&1
+    run_execute >/dev/null 2>&1
+    echo "NEW FILE" > "$BATS_TEST_TMPDIR/source/readme.txt"
+    run run_reversal
+    echo "$output" | grep -q "Not restored"
+    [ "$(cat "$BATS_TEST_TMPDIR/source/readme.txt")" = "NEW FILE" ]
+}
+
+@test "fix: --trash sends items to the Trash folder, never deletes them" {
+    printf '%s\n' "$BATS_TEST_TMPDIR/source/subdir" "$BATS_TEST_TMPDIR/source/readme.txt" > "$BATS_TEST_TMPDIR/trash.txt"
+    gen --sources "$BATS_TEST_TMPDIR/source" --trash "$BATS_TEST_TMPDIR/trash.txt" >/dev/null 2>&1
+    grep -q "^TRASH|$BATS_TEST_TMPDIR/source/subdir||" "$(manifest)"
+    # Items going to the Trash are not also planned as moves.
+    ! grep -q "^PLANNED[A-Z_]*|$BATS_TEST_TMPDIR/source/subdir" "$(manifest)"
+    ! grep -q "^PLANNED|$BATS_TEST_TMPDIR/source/readme.txt|" "$(manifest)"
+    run_execute >/dev/null 2>&1
+    [ -f "$BATS_TEST_TMPDIR/trash/subdir/data.csv" ]
+    [ -f "$BATS_TEST_TMPDIR/trash/readme.txt" ]
+    [ ! -e "$BATS_TEST_TMPDIR/source/readme.txt" ]
+}
+
+@test "fix: trashing never overwrites an item already in the Trash" {
+    mkdir -p "$BATS_TEST_TMPDIR/trash"
+    echo "OLDER TRASH" > "$BATS_TEST_TMPDIR/trash/readme.txt"
+    printf '%s\n' "$BATS_TEST_TMPDIR/source/readme.txt" > "$BATS_TEST_TMPDIR/trash.txt"
+    gen --sources "$BATS_TEST_TMPDIR/source" --trash "$BATS_TEST_TMPDIR/trash.txt" >/dev/null 2>&1
+    run_execute >/dev/null 2>&1
+    [ "$(cat "$BATS_TEST_TMPDIR/trash/readme.txt")" = "OLDER TRASH" ]
+    [ "$(ls "$BATS_TEST_TMPDIR/trash" | grep -c '^readme.txt')" -eq 2 ]
+}
+
+@test "fix: --moves plans explicit moves without --sources" {
+    local T="$BATS_TEST_TMPDIR/target"
+    mkdir -p "$T/Financial/Statements" "$T/Financial/Banking"
+    echo "s" > "$T/Financial/Statements/jan.pdf"
+    printf '%s|%s\n' "$T/Financial/Statements/jan.pdf" "$T/Financial/Banking/jan.pdf" > "$BATS_TEST_TMPDIR/moves.txt"
+    gen --moves "$BATS_TEST_TMPDIR/moves.txt" >/dev/null 2>&1
+    run_execute >/dev/null 2>&1
+    [ -f "$T/Financial/Banking/jan.pdf" ]
+    [ ! -e "$T/Financial/Statements/jan.pdf" ]
+}
+
+@test "fix: empty-folder cleanup handles spaces, keeps unrelated empty folders" {
+    local T="$BATS_TEST_TMPDIR/target"
+    mkdir -p "$T/Old Folder/sub dir" "$T/keep-empty" "$T/New"
+    echo "f" > "$T/Old Folder/sub dir/file.txt"
+    touch "$T/Old Folder/sub dir/.DS_Store" "$T/Old Folder/.DS_Store"
+    printf '%s|%s\n' "$T/Old Folder/sub dir/file.txt" "$T/New/file.txt" > "$BATS_TEST_TMPDIR/moves.txt"
+    gen --moves "$BATS_TEST_TMPDIR/moves.txt" >/dev/null 2>&1
+    local execute; execute=$(ls "$BATS_TEST_TMPDIR"/out/execute_*.sh | head -1)
+    bash -c "cd '$BATS_TEST_TMPDIR/out' && printf 'yes\ny\n' | '$BASH4' '${PROJECT_DIR}/src/execute.sh' '$execute' --execute --skip-backup-check" >/dev/null 2>&1
+    [ ! -e "$T/Old Folder" ]        # emptied by the migration: removed
+    [ -d "$T/keep-empty" ]          # already empty, unrelated: kept
+    [ -f "$T/New/file.txt" ]
+}
+
+@test "fix: empty-folder cleanup never removes the source folder itself" {
+    local S="$BATS_TEST_TMPDIR/My Downloads"
+    mkdir -p "$S/folder"
+    echo "a" > "$S/a.txt"; echo "b" > "$S/folder/b.txt"
+    gen --sources "$S" >/dev/null 2>&1
+    local execute; execute=$(ls "$BATS_TEST_TMPDIR"/out/execute_*.sh | head -1)
+    bash -c "cd '$BATS_TEST_TMPDIR/out' && printf 'yes\ny\n' | '$BASH4' '${PROJECT_DIR}/src/execute.sh' '$execute' --execute --skip-backup-check" >/dev/null 2>&1
+    [ -d "$S" ]
+    [ -z "$(ls -A "$S")" ]
+}
+
+@test "fix: hidden items and symlinks at the top of a source are left in place" {
+    mkdir -p "$BATS_TEST_TMPDIR/source/.claude"
+    echo "{}" > "$BATS_TEST_TMPDIR/source/.claude/settings.json"
+    ln -s /etc/hosts "$BATS_TEST_TMPDIR/source/hosts-link"
+    gen --sources "$BATS_TEST_TMPDIR/source" >/dev/null 2>&1
+    ! grep -q '/.claude' "$(manifest)"
+    grep -q "^SKIPPED|$BATS_TEST_TMPDIR/source/hosts-link||Symbolic link" "$(manifest)"
+}
+
+@test "fix: a path containing a pipe is flagged, not written as a broken line" {
+    echo "x" > "$BATS_TEST_TMPDIR/source/a|b.txt"
+    gen --sources "$BATS_TEST_TMPDIR/source" >/dev/null 2>&1
+    grep -q '^CONFLICT|.*a?b.txt|.*line break; move this one by hand' "$(manifest)"
+    ! grep -q '^PLANNED|.*a|b.txt' "$(manifest)"
+}
+
+@test "fix: backup contains moved folders and --moves sources" {
+    local T="$BATS_TEST_TMPDIR/target"
+    mkdir -p "$T/Old"; echo "m" > "$T/Old/moved.txt"
+    printf '%s|%s\n' "$T/Old/moved.txt" "$T/moved.txt" > "$BATS_TEST_TMPDIR/moves.txt"
+    CLEANUP_CREATE_BACKUP=1 gen --sources "$BATS_TEST_TMPDIR/source" --moves "$BATS_TEST_TMPDIR/moves.txt" >/dev/null 2>&1
+    local listing; listing=$(tar -tzf "$(ls "$BATS_TEST_TMPDIR"/out/backup_*.tar.gz)")
+    echo "$listing" | grep -q 'source/subdir/data.csv$'
+    echo "$listing" | grep -q 'target/Old/moved.txt$'
+    echo "$listing" | grep -q "source/my document.pdf$"
+}
+
+@test "fix: a target inside a source is never moved into itself" {
+    mkdir -p "$BATS_TEST_TMPDIR/source/Sorted"
+    mkdir -p "$BATS_TEST_TMPDIR/out"
+    env CLEANUP_CREATE_BACKUP=0 "$BASH4" "${PROJECT_DIR}/src/generate_plan.sh" \
+        --sources "$BATS_TEST_TMPDIR/source" --target "$BATS_TEST_TMPDIR/source/Sorted" \
+        --output "$BATS_TEST_TMPDIR/out" >/dev/null 2>&1
+    grep -q "^SKIPPED|$BATS_TEST_TMPDIR/source/Sorted||Contains the target folder" "$(manifest)"
+}
+
+# ── Review follow-ups (macOS/UNIX review) ────────────────────────────────────
+
+@test "review: a top-level package (.app) moves whole and uses file rules" {
+    mkdir -p "$BATS_TEST_TMPDIR/source/Thing.app/Contents"
+    echo "bin" > "$BATS_TEST_TMPDIR/source/Thing.app/Contents/Info.plist"
+    printf '*.app|Apps/\n' > "$BATS_TEST_TMPDIR/rules.txt"
+    gen --sources "$BATS_TEST_TMPDIR/source" --mapping "$BATS_TEST_TMPDIR/rules.txt" >/dev/null 2>&1
+    grep -q "^PLANNED_DIR|$BATS_TEST_TMPDIR/source/Thing.app|$BATS_TEST_TMPDIR/target/Apps/Thing.app|" "$(manifest)"
+}
+
+@test "review: --flatten never splits a package apart" {
+    mkdir -p "$BATS_TEST_TMPDIR/source/subdir/Report.pages/Data"
+    echo "x" > "$BATS_TEST_TMPDIR/source/subdir/Report.pages/Index.zip"
+    echo "y" > "$BATS_TEST_TMPDIR/source/subdir/Report.pages/Data/img.png"
+    gen --sources "$BATS_TEST_TMPDIR/source" --flatten >/dev/null 2>&1
+    grep -q "^PLANNED_DIR|$BATS_TEST_TMPDIR/source/subdir/Report.pages|" "$(manifest)"
+    ! grep -q "Report.pages/" "$(manifest)"
+}
+
+@test "review: an unreadable source stops with a clear message instead of an empty plan" {
+    mkdir -p "$BATS_TEST_TMPDIR/locked"
+    chmod 000 "$BATS_TEST_TMPDIR/locked"
+    run gen --sources "$BATS_TEST_TMPDIR/locked"
+    chmod 755 "$BATS_TEST_TMPDIR/locked"
+    [ "$status" -ne 0 ]
+    echo "$output" | grep -q "macOS is blocking access"
+}
+
+@test "review: cleanup keeps a folder that still holds an AppleDouble ._ file" {
+    local T="$BATS_TEST_TMPDIR/target"
+    mkdir -p "$T/Old" "$T/New"
+    echo "f" > "$T/Old/file.txt"
+    echo "meta" > "$T/Old/._other"
+    printf '%s|%s\n' "$T/Old/file.txt" "$T/New/file.txt" > "$BATS_TEST_TMPDIR/moves.txt"
+    gen --moves "$BATS_TEST_TMPDIR/moves.txt" >/dev/null 2>&1
+    local execute; execute=$(ls "$BATS_TEST_TMPDIR"/out/execute_*.sh | head -1)
+    bash -c "cd '$BATS_TEST_TMPDIR/out' && printf 'yes\ny\n' | '$BASH4' '${PROJECT_DIR}/src/execute.sh' '$execute' --execute --skip-backup-check" >/dev/null 2>&1
+    [ -f "$T/Old/._other" ]
+}
+
+@test "review: cleanup never removes the target folder" {
+    local T="$BATS_TEST_TMPDIR/target"
+    mkdir -p "$T" "$BATS_TEST_TMPDIR/elsewhere"
+    echo "f" > "$T/only.txt"
+    printf '%s|%s\n' "$T/only.txt" "$BATS_TEST_TMPDIR/elsewhere/only.txt" > "$BATS_TEST_TMPDIR/moves.txt"
+    gen --moves "$BATS_TEST_TMPDIR/moves.txt" >/dev/null 2>&1
+    local execute; execute=$(ls "$BATS_TEST_TMPDIR"/out/execute_*.sh | head -1)
+    bash -c "cd '$BATS_TEST_TMPDIR/out' && printf 'yes\ny\n' | '$BASH4' '${PROJECT_DIR}/src/execute.sh' '$execute' --execute --skip-backup-check" >/dev/null 2>&1
+    [ -d "$T" ]
+}
+
+@test "review: a failed backup shows tar's reason" {
+    echo "secret" > "$BATS_TEST_TMPDIR/source/locked.txt"
+    chmod 000 "$BATS_TEST_TMPDIR/source/locked.txt"
+    CLEANUP_CREATE_BACKUP=1 run gen --sources "$BATS_TEST_TMPDIR/source"
+    chmod 644 "$BATS_TEST_TMPDIR/source/locked.txt"
+    echo "$output" | grep -q "First problems reported by tar"
+    echo "$output" | grep -q "locked.txt"
+}

@@ -204,3 +204,31 @@ run_utils() {
     [ -f "$out/backup_test.tar.gz" ]
     rm -rf "$tmpdir"
 }
+
+# ── Real-run fixes (Sept 2026) ───────────────────────────────────────────────
+
+@test "remove_empty_dirs: never removes the root folder itself" {
+    local tmpdir="$BATS_TEST_TMPDIR/root"
+    mkdir -p "$tmpdir/a/b"
+    run "$BASH4" -c "
+        source '${PROJECT_DIR}/src/utils.sh'
+        DRY_RUN=0
+        remove_empty_dirs '$tmpdir'
+    "
+    [ -d "$tmpdir" ]
+    [ ! -e "$tmpdir/a" ]
+}
+
+@test "safe_move_dir: refuses an existing destination instead of nesting into it" {
+    local src="$BATS_TEST_TMPDIR/srcdir" dest="$BATS_TEST_TMPDIR/destdir"
+    mkdir -p "$src" "$dest"
+    echo "x" > "$src/f.txt"
+    run "$BASH4" -c "
+        source '${PROJECT_DIR}/src/utils.sh'
+        DRY_RUN=0
+        safe_move_dir '$src' '$dest'
+    "
+    [ "$status" -ne 0 ]
+    [ -f "$src/f.txt" ]
+    [ ! -e "$dest/srcdir" ]
+}
