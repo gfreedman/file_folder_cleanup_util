@@ -45,6 +45,7 @@ FIND_EXCLUDES=(
     ! -name '._*'
     ! -path '*/.git/*'
     ! -path '*/venv/*'
+    ! -path '*/.venv/*'
     ! -path '*/__pycache__/*'
 )
 
@@ -208,7 +209,9 @@ safe_move()
         return 1
     fi
 
-    if [[ -e "$dest_path" ]]
+    # Never overwrite. -L catches a symbolic link whose target is missing,
+    # which -e alone reports as "doesn't exist".
+    if [[ -e "$dest_path" || -L "$dest_path" ]]
     then
         log_warn "Destination exists, skipping: $dest_path"
         [[ -n "$log_file" ]] && log_to_file "$log_file" "SKIPPED | $source_path | $dest_path | Destination exists"
@@ -225,7 +228,12 @@ safe_move()
 
     mkdir -p "$dest_dir"
 
-    if mv "$source_path" "$dest_path"
+    # -n refuses to overwrite if something appeared at the destination after
+    # the check above. macOS's mv exits 0 even when -n makes it decline, so
+    # success is confirmed on the file system, not by the exit code.
+    mv -n "$source_path" "$dest_path" 2>/dev/null || true
+
+    if [[ -e "$dest_path" && ! -e "$source_path" ]]
     then
         log_success "Moved: $(basename "$source_path")"
         [[ -n "$log_file" ]] && log_to_file "$log_file" "MOVED | $source_path | $dest_path"
@@ -249,6 +257,15 @@ safe_move_dir()
         return 1
     fi
 
+    # If the destination folder already exists, mv would put the source
+    # INSIDE it (dest/source_name) instead of failing. Refuse instead.
+    if [[ -e "$dest_path" || -L "$dest_path" ]]
+    then
+        log_warn "Destination exists, skipping: $dest_path"
+        [[ -n "$log_file" ]] && log_to_file "$log_file" "SKIPPED_DIR | $source_path | $dest_path | Destination exists"
+        return 1
+    fi
+
     if [[ "$DRY_RUN" -eq 1 ]]
     then
         echo "[DRY RUN] Would move directory: $(basename "$source_path")"
@@ -259,7 +276,9 @@ safe_move_dir()
 
     mkdir -p "$(dirname "$dest_path")"
 
-    if mv "$source_path" "$dest_path"
+    mv -n "$source_path" "$dest_path" 2>/dev/null || true
+
+    if [[ -d "$dest_path" && ! -e "$source_path" ]]
     then
         log_success "Moved directory: $(basename "$source_path")"
         [[ -n "$log_file" ]] && log_to_file "$log_file" "MOVED_DIR | $source_path | $dest_path"
@@ -273,6 +292,9 @@ safe_move_dir()
 
 # find -depth ensures bottom-up traversal so parent dirs are emptied
 # before we try to remove them — no second pass needed.
+# -mindepth 1 keeps root_dir itself: emptying ~/Downloads must not delete
+# the Downloads folder. (execute.sh uses the narrower
+# cleanup_empty_directories, which only touches folders a migration emptied.)
 remove_empty_dirs()
 {
     local root_dir="$1"
@@ -280,14 +302,14 @@ remove_empty_dirs()
     if [[ "$DRY_RUN" -eq 1 ]]
     then
         echo "[DRY RUN] Would clean up empty directories in: $root_dir"
-        find "$root_dir" -type d -empty 2>/dev/null | while read -r dir
+        find "$root_dir" -mindepth 1 -type d -empty 2>/dev/null | while read -r dir
         do
             echo "          Would remove: $dir"
         done
         return 0
     fi
 
-    find "$root_dir" -depth -type d -empty -delete 2>/dev/null
+    find "$root_dir" -mindepth 1 -depth -type d -empty -delete 2>/dev/null
 }
 
 create_backup()

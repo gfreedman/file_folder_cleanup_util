@@ -76,6 +76,40 @@ bash src/execute.sh ~/tmp-cleanup/execute_<timestamp>.sh --execute
 
 **Important**: Set `--output` to a directory that is not inside any source directory and not inside a cloud-synced folder. The tool will exit with an error if the output path is inside a source directory.
 
+### How files are placed
+
+- **Loose files** at the top of each source are placed by rules (`--mapping`, or the built-in defaults).
+- **Subfolders move whole**, with everything inside them intact. A folder rule (a pattern ending in `/`) picks where a folder goes; otherwise it lands in the target under its own name. Use `--flatten` for the old behavior of placing every file individually.
+- **macOS packages** (`.app`, Pages/Numbers/Keynote documents, Photos libraries, ...) are always moved whole and are placed by file rules.
+- **Hidden items and symbolic links** at the top of a source are left where they are.
+
+Rules are `pattern|destination`, one per line. Patterns are case-insensitive globs:
+
+```text
+*.pdf|Documents/                  # by extension
+Screenshot*.png|Media/Images/Screenshots/
+*invoice*|Financial/Receipts/     # anywhere in the name
+Rhys School Work/|Personal/Kids/Rhys/   # trailing slash = a whole folder
+*.mov|~/Movies/                   # destinations may be absolute or start with ~/
+```
+
+### Reorganizing inside an existing structure
+
+```bash
+bash src/generate_plan.sh --target ~/Documents --output ~/tmp-cleanup \
+    --moves moves.txt \
+    --trash trash.txt
+```
+
+- `--moves`: one `source|destination` pair per line (full paths, `~/` allowed), for merges and renames inside the target that rules can't express.
+- `--trash`: one path per line to send to the macOS **Trash** via Finder, so *Put Back* works. Nothing is permanently deleted and the Trash is never emptied. Items on a different volume from your home folder are skipped.
+
+### Safety guarantees
+
+- **Nothing is overwritten.** Collisions (including names that differ only in letter case or Unicode form, which APFS treats as the same) are flagged as `CONFLICT` in the manifest and left alone. The execute and reversal scripts re-check before every move.
+- **Nothing is permanently deleted.** Removals go to the Trash.
+- **Folder cleanup only removes folders the migration emptied.** Source folders, the target, your home folder and its top-level folders are never removed.
+
 ## How It Works
 
 ```
@@ -89,10 +123,10 @@ PHASE 3: GENERATE (writes 4 files — 1st approval)
   manifest.txt    — complete audit trail of every planned move
   execute.sh      — the migration script
   reversal.sh     — one-command undo
-  backup.tar.gz   — full backup of source folders, created before any move
+  backup.tar.gz   — backup of everything that will move or go to the Trash
                           ↓
 PHASE 4: EXECUTE (2nd approval)
-  Dry-run preview → confirm → move files → verify counts → clean up empty dirs
+  Dry-run preview → confirm → trash, then move → verify each item → remove folders it emptied
 ```
 
 ## Configuration
