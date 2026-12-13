@@ -709,7 +709,21 @@ trashed=0
 skipped=0
 failed=0
 
-log_file="execution_log_$(date +%Y-%m-%d_%H-%M-%S).txt"
+# The log goes next to this script (the --output folder, with the manifest,
+# backup and reversal script), never into whatever folder the user happens
+# to be in. It lists every personal file path that moved, so writing it to
+# the current directory once dropped it inside a git repo, one "git add"
+# away from being pushed. cd + pwd turns a relative $0 into a full path, so
+# the "Log file:" line printed at the end is one the user can open.
+#
+# CDPATH is cleared for the cd: if a user has CDPATH set, cd prints the
+# folder it switched to, and that text would end up inside log_file.
+log_file="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/execution_log_$(date +%Y-%m-%d_%H-%M-%S).txt"
+
+# Create the log readable by its owner only (600). Other accounts on the Mac
+# have no business seeing a list of this user's personal file paths. The
+# umask applies only inside the ( ) subshell.
+(umask 077 && : >> "$log_file")
 
 log()
 {
