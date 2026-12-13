@@ -252,6 +252,7 @@ main()
     local mode="dry-run"
     local manifest_file=""
     local skip_backup_check=0
+    local assume_yes=0
 
     while [[ $# -gt 0 ]]
     do
@@ -272,6 +273,13 @@ main()
                 skip_backup_check=1
                 shift
                 ;;
+            --yes)
+                # Confirm the move up front instead of at a prompt. Needed
+                # when nobody is at a keyboard (Claude Code's shell tool, a
+                # script): there, the prompt gets no answer.
+                assume_yes=1
+                shift
+                ;;
             -*)
                 log_error "Unknown option: $1"
                 exit 1
@@ -285,7 +293,7 @@ main()
 
     if [[ -z "$execute_script" ]]
     then
-        log_error "Usage: $0 <execute_script.sh> [--dry-run|--execute]"
+        log_error "Usage: $0 <execute_script.sh> [--dry-run|--execute [--yes]]"
         exit 1
     fi
 
@@ -325,7 +333,13 @@ main()
             if ! verify_backup_exists "$backup_pattern"
             then
                 echo ""
-                read -p "No backup found. Continue anyway? [y/N]: " confirm
+                # --yes deliberately does NOT answer this one: running without
+                # a backup is a separate decision from approving the moves.
+                # With no terminal, read returns 1 and confirm stays empty,
+                # so this falls through to the abort below with a message
+                # (the "|| true" stops set -e from exiting silently first).
+                local confirm=""
+                read -r -p "No backup found. Continue anyway? [y/N]: " confirm || true
                 if [[ "$confirm" != "y" && "$confirm" != "Y" ]]
                 then
                     log_info "Aborted. Create a backup first."
@@ -346,14 +360,27 @@ main()
     log_info "Running execute script..."
     echo ""
 
+    # The script's exit code is captured explicitly. Before, set -e ended
+    # this wrapper the moment the script failed, with no message, so a run
+    # that stopped early looked the same as one that never started.
+    local exit_code=0
     if [[ "$mode" == "dry-run" ]]
     then
-        bash "$execute_script"
+        bash "$execute_script" || exit_code=$?
+    elif [[ $assume_yes -eq 1 ]]
+    then
+        bash "$execute_script" --execute --yes || exit_code=$?
     else
-        bash "$execute_script" --execute
+        bash "$execute_script" --execute || exit_code=$?
     fi
 
-    local exit_code=$?
+    if [[ $exit_code -ne 0 ]]
+    then
+        echo ""
+        log_error "The execute script stopped early (exit code $exit_code)."
+        log_error "Read the messages above. If any files were moved, the reversal script can put them back."
+        exit "$exit_code"
+    fi
 
     if [[ "$mode" == "execute" && $exit_code -eq 0 ]]
     then
@@ -367,7 +394,16 @@ main()
         if [[ -n "$manifest_file" ]]
         then
             echo ""
-            read -p "Remove folders emptied by this migration? [y/N]: " cleanup
+            # Removing emptied folders is never assumed, not even with --yes:
+            # it is a separate change the user should choose. With no
+            # terminal, read returns 1 and the answer counts as "no".
+            local cleanup=""
+            if [[ $assume_yes -eq 1 ]]
+            then
+                log_info "Leaving emptied folders in place (--yes covers the moves only)."
+            else
+                read -r -p "Remove folders emptied by this migration? [y/N]: " cleanup || true
+            fi
             if [[ "$cleanup" == "y" || "$cleanup" == "Y" ]]
             then
                 cleanup_empty_directories "$manifest_file"

@@ -543,3 +543,84 @@ run_reversal() {
     echo "$output" | grep -q "First problems reported by tar"
     echo "$output" | grep -q "locked.txt"
 }
+
+# ── Non-interactive confirmation (Dec 2026) ─────────────────────────────────
+# Found in a real run from Claude Code: its shell tool has no terminal, so
+# the "Type 'yes'" prompt got end-of-file, read returned 1, and set -e ended
+# the script with no message and nothing moved. Each test feeds </dev/null
+# to reproduce that: stdin is open but holds no answer.
+
+# Path of the generated execute or reversal script.
+script_of() { ls "$BATS_TEST_TMPDIR"/out/"$1"_*.sh | head -1; }
+
+@test "noninteractive: execute with no answer fails loudly and moves nothing" {
+    gen --sources "$BATS_TEST_TMPDIR/source" >/dev/null 2>&1
+    run bash -c "cd '$BATS_TEST_TMPDIR/out' && /bin/bash '$(script_of execute)' --execute </dev/null"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"no answer received"* ]]
+    [[ "$output" == *"--execute --yes"* ]]
+    [ -f "$BATS_TEST_TMPDIR/source/readme.txt" ]
+    [ ! -e "$BATS_TEST_TMPDIR/target" ]
+}
+
+@test "noninteractive: execute --yes moves files without a prompt" {
+    gen --sources "$BATS_TEST_TMPDIR/source" >/dev/null 2>&1
+    run bash -c "cd '$BATS_TEST_TMPDIR/out' && /bin/bash '$(script_of execute)' --execute --yes </dev/null"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Confirmed with --yes"* ]]
+    [ ! -e "$BATS_TEST_TMPDIR/source/readme.txt" ]
+    [ -n "$(find "$BATS_TEST_TMPDIR/target" -name readme.txt)" ]
+}
+
+@test "noninteractive: no environment variable can bypass the prompt" {
+    # A setting left in a shell profile must never skip the confirmation.
+    gen --sources "$BATS_TEST_TMPDIR/source" >/dev/null 2>&1
+    run bash -c "cd '$BATS_TEST_TMPDIR/out' && CLEANUP_ASSUME_YES=1 /bin/bash '$(script_of execute)' --execute </dev/null"
+    [ "$status" -ne 0 ]
+    [ -f "$BATS_TEST_TMPDIR/source/readme.txt" ]
+}
+
+@test "noninteractive: answering something other than yes still aborts cleanly" {
+    gen --sources "$BATS_TEST_TMPDIR/source" >/dev/null 2>&1
+    run bash -c "cd '$BATS_TEST_TMPDIR/out' && echo no | /bin/bash '$(script_of execute)' --execute"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Aborted. Nothing was moved."* ]]
+    [ -f "$BATS_TEST_TMPDIR/source/readme.txt" ]
+}
+
+@test "noninteractive: reversal with no answer fails loudly; --yes restores" {
+    gen --sources "$BATS_TEST_TMPDIR/source" >/dev/null 2>&1
+    run_execute >/dev/null 2>&1
+    run bash -c "cd '$BATS_TEST_TMPDIR/out' && /bin/bash '$(script_of reversal)' </dev/null"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"no answer received"* ]]
+    [ ! -e "$BATS_TEST_TMPDIR/source/readme.txt" ]
+    run bash -c "cd '$BATS_TEST_TMPDIR/out' && /bin/bash '$(script_of reversal)' --yes </dev/null"
+    [ "$status" -eq 0 ]
+    [ -f "$BATS_TEST_TMPDIR/source/readme.txt" ]
+}
+
+@test "noninteractive: execute.sh wrapper reports a stopped run instead of exiting silently" {
+    gen --sources "$BATS_TEST_TMPDIR/source" >/dev/null 2>&1
+    run bash -c "cd '$BATS_TEST_TMPDIR/out' && '$BASH4' '${PROJECT_DIR}/src/execute.sh' '$(script_of execute)' --execute --skip-backup-check </dev/null"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"stopped early"* ]]
+    [ -f "$BATS_TEST_TMPDIR/source/readme.txt" ]
+}
+
+@test "noninteractive: execute.sh --yes moves, verifies, and leaves emptied folders" {
+    gen --sources "$BATS_TEST_TMPDIR/source" >/dev/null 2>&1
+    run bash -c "cd '$BATS_TEST_TMPDIR/out' && CLEANUP_TRASH_DIR='$BATS_TEST_TMPDIR/trash' '$BASH4' '${PROJECT_DIR}/src/execute.sh' '$(script_of execute)' --execute --yes --skip-backup-check </dev/null"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"All files moved successfully"* ]]
+    [[ "$output" == *"Leaving emptied folders in place"* ]]
+    [ -d "$BATS_TEST_TMPDIR/source" ]
+}
+
+@test "noninteractive: missing backup with no answer aborts; --yes does not override it" {
+    gen --sources "$BATS_TEST_TMPDIR/source" >/dev/null 2>&1
+    run bash -c "cd '$BATS_TEST_TMPDIR/out' && '$BASH4' '${PROJECT_DIR}/src/execute.sh' '$(script_of execute)' --execute --yes </dev/null"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Create a backup first"* ]]
+    [ -f "$BATS_TEST_TMPDIR/source/readme.txt" ]
+}

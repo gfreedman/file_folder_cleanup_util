@@ -670,11 +670,33 @@ then
     DRY_RUN=0
     echo "*** EXECUTE MODE - Files will be moved ***"
     echo ""
-    read -p "Are you sure? Type 'yes' to proceed: " confirm
-    if [[ "$confirm" != "yes" ]]
+
+    # Confirmation. "--execute --yes" confirms up front, for runs where
+    # nobody is at a keyboard, such as Claude Code's shell tool (used only
+    # after the user has approved in the conversation). There is deliberately
+    # no environment variable for this: one left set in a shell profile
+    # would silently skip the prompt on every future run.
+    #
+    # Why the explicit check on read: when stdin is not a terminal and holds
+    # no answer, read hits end-of-file and returns 1. Under set -e that used
+    # to kill this script on the spot, with no message and nothing moved,
+    # which looked like a hang or a silent success. Now it says what
+    # happened and how to confirm.
+    if [[ "${2:-}" == "--yes" ]]
     then
-        echo "Aborted."
-        exit 0
+        echo "Confirmed with --yes."
+    else
+        if ! read -r -p "Are you sure? Type 'yes' to proceed: " confirm
+        then
+            echo "Aborted: no answer received (end of input, e.g. no terminal attached). Nothing was moved." >&2
+            echo "To confirm without a prompt, run again with: --execute --yes" >&2
+            exit 1
+        fi
+        if [[ "$confirm" != "yes" ]]
+        then
+            echo "Aborted. Nothing was moved."
+            exit 0
+        fi
     fi
 else
     echo "*** DRY RUN MODE - No files will be moved ***"
@@ -909,11 +931,25 @@ echo "REVERSAL SCRIPT"
 echo "=============================================="
 echo ""
 echo "This will move files back to their original locations."
-read -p "Are you sure? Type 'yes' to proceed: " confirm
-if [[ "\$confirm" != "yes" ]]
+
+# Same confirmation rules as the execute script: "--yes" confirms up front
+# (no environment variable, on purpose); with no answer, say so and stop
+# instead of exiting silently under set -e.
+if [[ "\${1:-}" == "--yes" ]]
 then
-    echo "Aborted."
-    exit 0
+    echo "Confirmed with --yes."
+else
+    if ! read -r -p "Are you sure? Type 'yes' to proceed: " confirm
+    then
+        echo "Aborted: no answer received (end of input, e.g. no terminal attached). Nothing was moved back." >&2
+        echo "To confirm without a prompt, run again with: --yes" >&2
+        exit 1
+    fi
+    if [[ "\$confirm" != "yes" ]]
+    then
+        echo "Aborted. Nothing was moved back."
+        exit 0
+    fi
 fi
 
 echo ""
