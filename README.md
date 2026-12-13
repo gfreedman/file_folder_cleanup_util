@@ -74,6 +74,8 @@ bash src/execute.sh ~/tmp-cleanup/execute_<timestamp>.sh --dry-run
 bash src/execute.sh ~/tmp-cleanup/execute_<timestamp>.sh --execute
 ```
 
+`--execute` asks you to type `yes` before anything moves. Where there is no terminal to type into (Claude Code's shell, a script), add `--yes` to confirm up front: `--execute --yes`. Without it, the run stops with a clear error and moves nothing. `--yes` never skips the missing-backup check and never removes emptied folders. The reversal script accepts `--yes` too.
+
 **Important**: Set `--output` to a directory that is not inside any source directory and not inside a cloud-synced folder. The tool will exit with an error if the output path is inside a source directory.
 
 ### How files are placed

@@ -115,8 +115,10 @@ bash /path/to/file_folder_cleanup_util/src/execute.sh execute_<timestamp>.sh --d
 Show the user the dry-run output. If they approve, execute for real:
 
 ```bash
-bash /path/to/file_folder_cleanup_util/src/execute.sh execute_<timestamp>.sh --execute
+bash /path/to/file_folder_cleanup_util/src/execute.sh execute_<timestamp>.sh --execute --yes
 ```
+
+Use `--yes` only after the user has approved the run in the conversation. Claude Code's shell has no terminal, so without `--yes` the script's "Type 'yes'" prompt gets no answer and the run stops with an error (nothing is moved). `--yes` covers the moves only: it never skips the missing-backup check and never removes emptied folders. The reversal script takes `--yes` the same way.
 
 ### Step 6: Post-Migration Cleanup
 
@@ -203,7 +205,7 @@ Claude: Plan generated! Here's a preview of what will happen:
 
 User: Yes
 
-[Runs execute.sh --execute - ONE permission prompt]
+[Runs execute.sh --execute --yes - ONE permission prompt]
 
 Claude: Done! Your files have been reorganized. Desktop and Downloads are now empty.
 To undo, run: bash ~/Documents/reversal_2026-01-16.sh
