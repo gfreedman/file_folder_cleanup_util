@@ -624,3 +624,43 @@ script_of() { ls "$BATS_TEST_TMPDIR"/out/"$1"_*.sh | head -1; }
     [[ "$output" == *"Create a backup first"* ]]
     [ -f "$BATS_TEST_TMPDIR/source/readme.txt" ]
 }
+
+# ── Log location (Dec 2026) ─────────────────────────────────────────────────
+# The execution log used to land in the current directory. Run from inside a
+# git repo, that put a list of personal file paths one "git add" away from
+# GitHub. It must always go next to the execute script (the --output folder).
+
+@test "log: execution log goes to the output folder, not the current directory" {
+    gen --sources "$BATS_TEST_TMPDIR/source" >/dev/null 2>&1
+    local elsewhere="$BATS_TEST_TMPDIR/elsewhere"
+    mkdir -p "$elsewhere"
+    run bash -c "cd '$elsewhere' && CLEANUP_TRASH_DIR='$BATS_TEST_TMPDIR/trash' /bin/bash '$(script_of execute)' --execute --yes </dev/null"
+    [ "$status" -eq 0 ]
+    [ -z "$(ls "$elsewhere")" ]
+    [ -n "$(ls "$BATS_TEST_TMPDIR"/out/execution_log_*.txt 2>/dev/null)" ]
+    grep -q "MOVED" "$BATS_TEST_TMPDIR"/out/execution_log_*.txt || grep -q "readme.txt" "$BATS_TEST_TMPDIR"/out/execution_log_*.txt
+}
+
+@test "log: works when the script is called by a relative path" {
+    gen --sources "$BATS_TEST_TMPDIR/source" >/dev/null 2>&1
+    local name; name=$(basename "$(script_of execute)")
+    run bash -c "cd '$BATS_TEST_TMPDIR' && CLEANUP_TRASH_DIR='$BATS_TEST_TMPDIR/trash' /bin/bash 'out/$name' --execute --yes </dev/null"
+    [ "$status" -eq 0 ]
+    [ -z "$(ls "$BATS_TEST_TMPDIR"/execution_log_*.txt 2>/dev/null)" ]
+    [ -n "$(ls "$BATS_TEST_TMPDIR"/out/execution_log_*.txt 2>/dev/null)" ]
+    # The printed path is absolute, so the user can open it from anywhere.
+    [[ "$output" == *"Log file: $BATS_TEST_TMPDIR/out/execution_log_"* ]]
+}
+
+@test "log: a CDPATH setting does not corrupt the log path" {
+    gen --sources "$BATS_TEST_TMPDIR/source" >/dev/null 2>&1
+    run bash -c "cd '$BATS_TEST_TMPDIR' && CDPATH=.:'$BATS_TEST_TMPDIR' CLEANUP_TRASH_DIR='$BATS_TEST_TMPDIR/trash' /bin/bash 'out/$(basename "$(script_of execute)")' --execute --yes </dev/null"
+    [ "$status" -eq 0 ]
+    [ "$(ls "$BATS_TEST_TMPDIR"/out/execution_log_*.txt | wc -l | tr -d ' ')" -eq 1 ]
+}
+
+@test "log: only the owner can read the log" {
+    gen --sources "$BATS_TEST_TMPDIR/source" >/dev/null 2>&1
+    (cd "$BATS_TEST_TMPDIR/out" && CLEANUP_TRASH_DIR="$BATS_TEST_TMPDIR/trash" /bin/bash "$(script_of execute)" --execute --yes </dev/null) >/dev/null 2>&1
+    [ "$(stat -f %Lp "$BATS_TEST_TMPDIR"/out/execution_log_*.txt)" = "600" ]
+}
